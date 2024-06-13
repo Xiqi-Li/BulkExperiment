@@ -1,0 +1,26 @@
+Package: BulkExperiment
+Type: Package
+Title: Experiment of bulk tissue
+Version: 0.1.0
+Author: Haifeng Zhu
+Maintainer: Haifeng Zhu <zhuhf77@mdanderson.org>
+Description: create and operate bulk experiment
+License: MIT + file LICENSE
+Encoding: UTF-8
+LazyData: true
+RoxygenNote: 7.3.1
+Imports: 
+    AnnotationDbi,
+    aracne.networks,
+    Assay,
+    BulkSignalR,
+    decoupleR,
+    dplyr,
+    magrittr,
+    methods,
+    org.Hs.eg.db,
+    progeny,
+    tibble,
+    tidyr,
+    utiltools,
+    viper
