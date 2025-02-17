@@ -169,27 +169,24 @@ setMethod("updateSampleLowExpressionPCT", "BulkExperiment", function(obj,
   if (!is.empty.data.frame(obj@mRNA_assay@assay_data)) {
     protein_expressions <- obj@mRNA_assay@assay_data
     # normalized by library size
-    if (max(colSums(protein_expressions)) > (library_factor * (min(colSums(
-      protein_expressions
-    ))))) {
+    if (max(colSums(protein_expressions,na.rm=T)) > (library_factor * (min(colSums(protein_expressions,na.rm=T))))) {
       protein_expressions <-
         as.data.frame(t(
-          t(protein_expressions) / sapply(protein_expressions, sum) * mean(sapply(protein_expressions, sum))
+          t(protein_expressions) / sapply(protein_expressions, function(items){sum(items,na.rm=T)}) * mean(sapply(protein_expressions, function(items){sum(items,na.rm=T)}))
         ))
     }
-
     #calculate percentage of gene lowly expressed
-    samples_pct_low_expression <-
-      check_low_expression(
+    samples_pct_low_expression <-check_low_expression(
         protein_expressions,
         low_expression_cutoff = low_expression_cutoff,
         low_expression_pct_outlier_factor = low_expression_pct_outlier_factor
       )
     #estimate RNA purity
-    estimate_res <-
-      as.data.frame(t(
+    estimate_res <-as.data.frame(t(
         immunedeconv::deconvolute_estimate(protein_expressions)
       ))
+
+    mRNAsi_res<-predict_stemness(gene_expressions = protein_expressions,log=T,center=T,stemness_weights = biostudyresources::stemness_weights)
 
     if (!is.empty.data.frame(obj@mRNA_assay@assay_info)) {
       obj@mRNA_assay@assay_info[["PCT_low_expression"]] <- NA
@@ -198,6 +195,7 @@ setMethod("updateSampleLowExpressionPCT", "BulkExperiment", function(obj,
       obj@mRNA_assay@assay_info[["Estimate_ImmuneScore"]] <- NA
       obj@mRNA_assay@assay_info[["Estimate_ESTIMATEScore"]] <- NA
       obj@mRNA_assay@assay_info[["EISG"]] <- NA
+      obj@mRNA_assay@assay_info[["mRNAsi"]]<-NA
       obj@mRNA_assay@assay_info[match(names(samples_pct_low_expression),
                                       obj@mRNA_assay@assay_info$Sample_ID), "PCT_low_expression"] <-
         samples_pct_low_expression
@@ -213,6 +211,7 @@ setMethod("updateSampleLowExpressionPCT", "BulkExperiment", function(obj,
       obj@mRNA_assay@assay_info[match(rownames(estimate_res),
                                       obj@mRNA_assay@assay_info$Sample_ID), "Estimate_ESTIMATEScore"] <-
         estimate_res[["ESTIMATEScore"]]
+      obj@mRNA_assay@assay_info[match(names(mRNAsi_res),obj@mRNA_assay@assay_info$Sample_ID), "mRNAsi"] <-mRNAsi_res
       if (is.character(Estimate_ImmuneScore_cutoff)) {
         obj@mRNA_assay@assay_info[match(rownames(estimate_res),
                                         obj@mRNA_assay@assay_info$Sample_ID), "EISG"] <-
@@ -246,6 +245,7 @@ setMethod("updateSampleLowExpressionPCT", "BulkExperiment", function(obj,
     obj@sample_info[["Estimate_ImmuneScore"]] <- NA
     obj@sample_info[["Estimate_ESTIMATEScore"]] <- NA
     obj@sample_info[["EISG"]] <- NA
+    obj@sample_info[["mRNAsi"]]<-NA
     obj@sample_info[match(names(samples_pct_low_expression),
                           obj@sample_info$Sample_ID), "PCT_low_expression"] <-
       samples_pct_low_expression
@@ -257,6 +257,7 @@ setMethod("updateSampleLowExpressionPCT", "BulkExperiment", function(obj,
       estimate_res[["ImmuneScore"]]
     obj@sample_info[match(rownames(estimate_res), obj@sample_info$Sample_ID), "Estimate_ESTIMATEScore"] <-
       estimate_res[["ESTIMATEScore"]]
+    obj@sample_info[match(names(mRNAsi_res), obj@sample_info$Sample_ID), "mRNAsi"] <-mRNAsi_res
     if (is.character(Estimate_ImmuneScore_cutoff)) {
       obj@sample_info[match(rownames(estimate_res), obj@sample_info$Sample_ID), "EISG"] <-
         as.character(cut(
@@ -332,6 +333,7 @@ setMethod("updateSamplePurity", "BulkExperiment", function(obj, log = "update ex
 #' @param batch_pvalue_cutoff numeric. fish test p value less than the value will be regarded as batch factor.
 #' @param remove_batch logic. remove batch effect or not.
 #' @param remove_batch_method character. method used for batch effect removing, such as limma, combat.
+#' @multiple_batch_factor_method character.method used for deal with multiple batch factor.
 #' @param log character.any comment can be put in log.
 #'
 #' @return BulkExperiment instance
@@ -345,11 +347,12 @@ setGeneric("updateProcessedmRNA", function(obj,
                                            filter_low_expression = T,
                                            low_expression_cutoff = 1,
                                            sample_pct_low_expression = 0.5,
-                                           batch_factors,
-                                           forced_batch_factor,
+                                           batch_factors=NULL,
+                                           forced_batch_factor=NULL,
                                            batch_pvalue_cutoff = 0.05,
                                            remove_batch = T,
                                            remove_batch_method = c("limma", "combat"),
+                                           multiple_batch_factor_method=c("iterative","combined"),
                                            log = "process mRNA, correct library size,log, filter and remove batch effects if exists.")
            standardGeneric("updateProcessedmRNA"))
 setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
@@ -359,13 +362,15 @@ setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
                                                             filter_low_expression = T,
                                                             low_expression_cutoff = 1,
                                                             sample_pct_low_expression = 0.5,
-                                                            batch_factors,
-                                                            forced_batch_factor,
+                                                            batch_factors=NULL,
+                                                            forced_batch_factor=NULL,
                                                             batch_pvalue_cutoff = 0.05,
                                                             remove_batch = T,
                                                             remove_batch_method = c("limma", "combat"),
+                                                            multiple_batch_factor_method=c("iterative","combined"),
                                                             log = "process mRNA, correct library size,log, filter and remove batch effects if exists.") {
   remove_batch_method = match.arg(remove_batch_method)
+  multiple_batch_factor_method<-match.arg(multiple_batch_factor_method)
   obj@mRNA_assay@source_assay = obj@mRNA_assay
   if (!is.empty.data.frame(obj@mRNA_assay@assay_data)) {
     expressions <- obj@mRNA_assay@assay_data
@@ -374,18 +379,13 @@ setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
     assertthat::are_equal(sample_info[["Sample_ID"]], colnames(expressions))
     # check library size
     if (correct_library) {
-      if (max(colSums(expressions)) > (library_factor * (min(colSums(expressions))))) {
+      if (max(colSums(expressions,na.rm=T)) > (library_factor * (min(colSums(expressions,na.rm=T))))) {
         expressions <-
           as.data.frame(t(
-            t(expressions) / sapply(expressions, sum) * mean(sapply(expressions, sum))
+            t(expressions) / sapply(expressions, function(items){sum(items,na.rm=T)}) * mean(sapply(expressions, function(items){sum(items,na.rm=T)}))
           ))
+        cat("correct by library size!\n")
       }
-    }
-
-
-    #log2 transformation
-    if (log2) {
-      expressions <- log2(expressions + 1)
     }
 
 
@@ -394,11 +394,18 @@ setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
       expressions <-
         expressions[rowSums(expressions < low_expression_cutoff) < (sample_pct_low_expression *
                                                                       ncol(expressions)), ]
+      cat("filter low expression genes!\n")
     }
 
 
+    #log2 transformation
+    if (log2) {
+      expressions <- log2(expressions + 1)
+      cat("log2 transformation of gene expressions.\n")
+    }
+
     #check batch effects
-    if (!missing(batch_factors)) {
+    if (!is.null(batch_factors)) {
       uns_expressions <-
         prepare_unsupervised_data(
           expressions,
@@ -425,9 +432,11 @@ setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
         if (length(unique(sample_info[[batch_factor]])) == 1) {
           next
         } else {
-          #browser()
-          test <-
-            fisher.test(table(sample_info[[batch_factor]], clusters))
+          if(nrow(sample_info)<50){
+            test <- fisher.test(table(sample_info[[batch_factor]], clusters))
+          } else {
+            test<-chisq.test(table(sample_info[[batch_factor]], clusters))
+          }
           if (test$p.value <= batch_pvalue_cutoff) {
             has_batcheffects = T
             batch_factors_ <- c(batch_factors_, batch_factor)
@@ -442,38 +451,77 @@ setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
         }
       }
 
-      if (!missing(forced_batch_factor)) {
+      if (!is.null(forced_batch_factor)) {
         batch_factors_ <- unique(c(batch_factors_, forced_batch_factor))
         has_batcheffects = T
       }
-
       dir.create(file.path(obj@project, "BE_output"), recursive = T)
-      tiff(
-        filename = file.path(
-          obj@project,
-          "BE_output",
-          "before_BE_unsupervised_cluster.tiff"
-        ),
-        width = 12,
-        height = 8,
-        units = "in",
-        res = 300,
-        compression = "lzw"
-      )
       if (length(batch_factors_) == 1) {
         batcheffects <- sample_info[, batch_factors_]
         unsupervised_analysis(uns_expressions,
                               labels = batcheffects)
       } else if (length(batch_factors_) > 1) {
-        batcheffects <-
-          do.call(paste, c(sample_info[, batch_factors_], list(sep = ":")))
-        unsupervised_analysis(uns_expressions,
-                              labels = batcheffects)
+        if(multiple_batch_factor_method=="iterative"){
+          dat<-na.omit(t(scale(t(uns_expressions))))
+          umap_res<-do.call(umap::umap,c(list(d=t(dat),config = umap::umap.defaults)))
+          layout<-data.frame(umap_res$layout)
+          colnames(layout)<-c("L1","L2")
+          assertthat::are_equal(rownames(layout),sample_info$Sample_ID )
+
+          layout<-cbind(layout,sample_info[batch_factors_])
+
+          umap_plots<-lapply(batch_factors_,function(bf_){data_<-data.frame(layout[,c("L1","L2")],bf=layout[[bf_]]);ggplot2::ggplot(data=data_,mapping = ggplot2::aes(x=L1,y=L2,col=bf))+ggplot2::geom_point()+ggplot2::labs(title=paste("umap",bf_,"plot",sep="_"),color=bf_)})
+          tiff(
+            filename = file.path(
+              obj@project,
+              "BE_output",
+              "before_BE_unsupervised_cluster.tiff"
+            ),
+            width = 12,
+            height = 8,
+            units = "in",
+            res = 300,
+            compression = "lzw"
+          )
+          ggpubr::ggarrange(plotlist=umap_plots)
+          dev.off()
+
+        } else {
+          batcheffects <-do.call(paste, c(sample_info[, batch_factors_], list(sep = ":")))
+          tiff(
+            filename = file.path(
+              obj@project,
+              "BE_output",
+              "before_BE_unsupervised_cluster.tiff"
+            ),
+            width = 12,
+            height = 8,
+            units = "in",
+            res = 300,
+            compression = "lzw"
+          )
+          unsupervised_analysis(uns_expressions,
+                                labels = batcheffects)
+          dev.off()
+        }
+
       } else {
+        tiff(
+          filename = file.path(
+            obj@project,
+            "BE_output",
+            "before_BE_unsupervised_cluster.tiff"
+          ),
+          width = 12,
+          height = 8,
+          units = "in",
+          res = 300,
+          compression = "lzw"
+        )
         unsupervised_analysis(uns_expressions,
                               labels = sample_info[[batch_factor]])
+        dev.off()
       }
-      dev.off()
 
       if (has_batcheffects) {
         umap_config=umap::umap.defaults
@@ -501,11 +549,20 @@ setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
           umap_config$n_neighbors = 3
           unsupervised_analysis(uns_limma_rbe_expressions,
                                 labels = batcheffects,
-                                umap_config = umap_config)
+                                umap_config = umap::umap_config)
           dev.off()
+          cat("remove batch effects with limma!\n")
         }
         if (remove_batch_method == "combat") {
-          rbe_expressions <- sva::ComBat(expressions, batch = batcheffects)
+          expressions_<-expressions
+          if(multiple_batch_factor_method=="iterative"){
+            for(batch_factor_ in batch_factors_){
+              expressions_<-sva::ComBat(expressions_,batch=sample_info[[batch_factor_]])
+            }
+            rbe_expressions<-expressions_
+          } else {
+            rbe_expressions <- sva::ComBat(expressions, batch = batcheffects)
+          }
           uns_combat_rbe_expressions <-
             prepare_unsupervised_data(
               rbe_expressions,
@@ -513,23 +570,52 @@ setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
               gumbel_p_cutoff = 0.1,
               remove_outlier = T
             )
-          tiff(
-            filename = file.path(
-              obj@project,
-              "BE_output",
-              "combat_removebatcheffects_qualified_set_unsupervised_cluster.tiff"
-            ),
-            width = 12,
-            height = 8,
-            units = "in",
-            res = 300,
-            compression = "lzw"
-          )
+
           umap_config$n_neighbors = 3
-          unsupervised_analysis(uns_combat_rbe_expressions,
-                                labels = batcheffects,
-                                umap_config = umap_config)
-          dev.off()
+          if(multiple_batch_factor_method=="iterative"){
+            dat<-na.omit(t(scale(t(uns_combat_rbe_expressions))))
+            umap_res<-do.call(umap::umap,c(list(d=t(dat),config = umap::umap.defaults)))
+            layout<-data.frame(umap_res$layout)
+            colnames(layout)<-c("L1","L2")
+            assertthat::are_equal(rownames(layout),sample_info$Sample_ID )
+
+            layout<-cbind(layout,sample_info[batch_factors_])
+
+            umap_plots<-lapply(batch_factors_,function(bf_){data_<-data.frame(layout[,c("L1","L2")],bf=layout[[bf_]]);ggplot2::ggplot(data=data_,mapping = ggplot2::aes(x=L1,y=L2,col=bf))+ggplot2::geom_point()+ggplot2::labs(title=paste("umap",bf_,"plot",sep="_"),color=bf_)})
+            tiff(
+              filename = file.path(
+                obj@project,
+                "BE_output",
+                "combat_removebatcheffects_qualified_set_unsupervised_cluster.tiff"
+              ),
+              width = 12,
+              height = 8,
+              units = "in",
+              res = 300,
+              compression = "lzw"
+            )
+            ggpubr::ggarrange(plotlist=umap_plots)
+            dev.off()
+
+          } else {
+            tiff(
+              filename = file.path(
+                obj@project,
+                "BE_output",
+                "combat_removebatcheffects_qualified_set_unsupervised_cluster.tiff"
+              ),
+              width = 12,
+              height = 8,
+              units = "in",
+              res = 300,
+              compression = "lzw"
+            )
+            unsupervised_analysis(uns_combat_rbe_expressions,
+                                  labels = batcheffects,
+                                  umap_config = umap::umap_config)
+            dev.off()
+          }
+          cat("remove batch effects with combat!\n")
         }
         obj@mRNA_assay@assay_data <- as.data.frame(rbe_expressions)
         obj@log <- paste(obj@log, "\n\n", Sys.time(), ";\n\t", log, sep =
@@ -1054,7 +1140,7 @@ setMethod("updateProcessedSNPINDEL", "BulkExperiment", function(obj,
     convert_mutations(
       obj@snp_indel_assay@assay_data,
       target = target,
-      msc_snp_conversion_dict = msc_snp_coversion_dict,
+      msc_snp_conversion_dict = msc_snp_conversion_dict,
       msc_indel_conversion_dict = msc_indel_conversion_dict,
       maftools_mutation_conversion_dict = maftools_mutation_conversion_dict,
       pynbs_nonSilent_variant_classication = pynbs_nonSilent_variant_classication
@@ -1114,6 +1200,7 @@ setMethod("updateProcessedCNV", "BulkExperiment", function(obj, log = "process c
 #' consensus immune cell fraction was averaged.
 #'
 #' @param obj  BulkExperiment. BulkExperiment instance
+#' @param methods character.  immune deconvolution methods.
 #' @param background_noise numeric. immune cell fraction less than value will be regarded as noise.
 #' @param tcga_cancertype character. a parameter passed to TME.
 #' @param celltype_mapping data.frame. mapping from method specific cell type to consensus cell type.
@@ -1129,6 +1216,8 @@ setMethod("updateProcessedCNV", "BulkExperiment", function(obj, log = "process c
 #'
 
 setGeneric("updateICFAssay", function(obj,
+                                      methods = c("abis", "bindea", "cibersort", "consensustme", "danaher", "davoli", "dcq",
+                                                 "deconseq", "epic", "ImmuCellAI", "mcpcounter", "quantiseq", "timer", "xcell"),
                                       background_noise = 0.00001,
                                       tcga_cancertype,
                                       celltype_mapping,
@@ -1140,6 +1229,8 @@ setGeneric("updateICFAssay", function(obj,
                                       log = "update immune cellular fraction assay based on mRNA assay.")
   standardGeneric("updateICFAssay"))
 setMethod("updateICFAssay", "BulkExperiment", function(obj,
+                                                       methods = c("abis", "bindea", "cibersort", "consensustme", "danaher", "davoli", "dcq",
+                                                                   "deconseq", "epic", "ImmuCellAI", "mcpcounter", "quantiseq", "timer", "xcell"),
                                                        background_noise = 0.00001,
                                                        tcga_cancertype,
                                                        celltype_mapping,
@@ -1157,11 +1248,13 @@ setMethod("updateICFAssay", "BulkExperiment", function(obj,
   }
   if (obj@mRNA_assay@assay_type == "Processed") {
     expressions <- obj@mRNA_assay@assay_data ^ 2 - 1
+    expressions<-expressions[complete.cases(expressions),,drop=F]
   }
 
   icf <-
     consensus_immunedeconvolute(
       expressions,
+      methods=methods,
       celltype_mapping = celltype_mapping,
       bindea_reference = bindea_reference,
       cibersort_reference = cibersort_reference,
@@ -1488,7 +1581,14 @@ setMethod("updateLRActivityAssay", "BulkExperiment", function(obj,
   }
   if (obj@mRNA_assay@assay_type == "Processed") {
     expressions <- obj@mRNA_assay@assay_data
+    expressions<-expressions[complete.cases(expressions),,drop=F]
+   # vars<-apply(expressions,1,var)
+  #  expressions<-expressions[vars>0.1,]
   }
+ #browser()
+  n.proc <- parallel::detectCores()-1
+  cl <- parallel::makeCluster(n.proc)
+  doParallel::registerDoParallel(cl)
 
   bsrdm <-
     BulkSignalR::prepareDataset(counts = expressions,
@@ -1509,6 +1609,7 @@ setMethod("updateLRActivityAssay", "BulkExperiment", function(obj,
   obj@lr_activity_assay@assay_data <- scoresLR
   obj@lr_activity_assay@assay_type = "Derived"
   obj@log <- paste(obj@log, "\n\n", Sys.time(), ";\n\t", log, sep = "")
+  parallel::stopCluster(cl)
   return(obj)
 })
 
@@ -1556,6 +1657,7 @@ setMethod("updateSignatureActivityAssay", "BulkExperiment", function(obj,
   }
   if (obj@mRNA_assay@assay_type == "Processed") {
     expressions <- obj@mRNA_assay@assay_data
+    expressions<-expressions[complete.cases(expressions),,drop=F]
   }
 
   decoupleR_env <- pkgload::pkg_env("decoupleR")
@@ -1866,7 +1968,7 @@ setMethod("updateContingeMetaActivessaytable", "BulkExperiment", function(obj, l
   }
 
   all_samples <-
-    unique(all_rawassay_samples, obj@sample_info[["Sample_ID"]])
+    unique(c(all_rawassay_samples, obj@sample_info[["Sample_ID"]]))
 
   contingen_table <- data.frame(Sample_ID = all_samples)
   contingen_table <-
@@ -2011,6 +2113,7 @@ setMethod("updateLog", "BulkExperiment", function(obj) {
 #' @param with_fusion_assay logic. whether with fusion assay.
 #' @param query character. subsetting query.
 #' @param selected_assays character. assays to be kept.
+#' @param keep_patients character. patients to be kept.
 #' @param keep_samples character. samples to be kept.
 #' @param compact logic.compact(sample containing all active assays) forms of BulkExperiment
 #' @param log   character.any comment can be put in log.
@@ -2047,6 +2150,7 @@ setGeneric("subsetExperiment", function(obj,
                                         with_fusion_assay = FALSE,
                                         query = "",
                                         selected_assays = NULL,
+                                        keep_patients,
                                         keep_samples,
                                         compact = F,
                                         log = "subset experiment according to defined filter and queries.")
@@ -2088,13 +2192,13 @@ setMethod("subsetExperiment", "BulkExperiment", function(obj,
                                                          with_fusion_assay = FALSE,
                                                          query = "",
                                                          selected_assays = NULL,
+                                                         keep_patients,
                                                          keep_samples,
                                                          compact = F,
                                                          log = "subset experiment according to defined filter and queries.") {
   if (is.empty.data.frame(obj@meta_table)) {
     obj <- updateContingeMetaActivessaytable(obj)
   }
-
   active_assays <-
     colnames(obj@meta_table)[grepl("assay", colnames(obj@meta_table))]
   active_assay_table <-
@@ -2150,7 +2254,6 @@ setMethod("subsetExperiment", "BulkExperiment", function(obj,
     }
   }
 
-
   info_db <- RSQLite::dbConnect(RSQLite::SQLite(), "")
   RSQLite::dbWriteTable(info_db, "meta_table", active_assay_table)
   if(query != ""){
@@ -2201,10 +2304,8 @@ setMethod("subsetExperiment", "BulkExperiment", function(obj,
       sub_query_active_assay_table[c(F, T)[rowProds(!is.na(sub_query_active_assay_table[, selected_assays, drop =
                                                                                           F])) + 1], ]
     sub_obj@patient_info <-
-      sub_obj@patient_info[match(
-        unique(selected_sub_active_assay_table$Patient_ID),
-        sub_obj@patient_info$Patient_ID
-      ), ]
+      sub_obj@patient_info[sub_obj@patient_info$Patient_ID %in%
+        unique(selected_sub_active_assay_table$Patient_ID), ]
     sub_obj@patient_info <-
       sub_obj@patient_info[!duplicated(sub_obj@patient_info), ]
     if (missing(keep_samples)) {
@@ -2218,9 +2319,15 @@ setMethod("subsetExperiment", "BulkExperiment", function(obj,
         })))
     }
     sub_obj@sample_info <-
-      sub_obj@sample_info[match(keep_samples, sub_obj@sample_info$Sample_ID), ]
+      sub_obj@sample_info[sub_obj@sample_info$Sample_ID %in% keep_samples, ]
     sub_obj@sample_info <-
       sub_obj@sample_info[!duplicated(sub_obj@sample_info), ]
+    if(missing(keep_patients)){
+      sub_obj@patient_info<-sub_obj@patient_info[sub_obj@patient_info$Patient_ID %in% sub_obj@sample_info$Patient_ID,]
+    } else{
+      sub_obj@patient_info<-obj@patient_info[obj@patient_info$Patient_ID %in% keep_patients,]
+    }
+
     for (selected_assay in selected_assays) {
       slot(sub_obj, selected_assay) <-
         subsetAssay(
@@ -2230,8 +2337,7 @@ setMethod("subsetExperiment", "BulkExperiment", function(obj,
     }
   } else {
     sub_obj@patient_info <-
-      sub_obj@patient_info[match(sub_query_active_assay_table$Patient_ID,
-                                 sub_obj@patient_info$Patient_ID), ]
+      sub_obj@patient_info[sub_obj@patient_info$Patient_ID %in% sub_query_active_assay_table$Patient_ID, ]
     sub_obj@patient_info <-
       sub_obj@patient_info[!duplicated(sub_obj@patient_info), ]
     if (missing(keep_samples)) {
@@ -2243,9 +2349,14 @@ setMethod("subsetExperiment", "BulkExperiment", function(obj,
         })))
     }
     sub_obj@sample_info <-
-      sub_obj@sample_info[match(keep_samples, sub_obj@sample_info$Sample_ID), ]
+      sub_obj@sample_info[sub_obj@sample_info$Sample_ID %in% keep_samples, ,drop=F]
     sub_obj@sample_info <-
       sub_obj@sample_info[!duplicated(sub_obj@sample_info), ]
+    if(missing(keep_patients)){
+      sub_obj@patient_info<-sub_obj@patient_info[sub_obj@patient_info$Patient_ID %in% sub_obj@sample_info$Patient_ID,]
+    } else{
+      sub_obj@patient_info<-obj@patient_info[obj@patient_info$Patient_ID %in% keep_patients,]
+    }
 
     for (selected_assay in selected_assays) {
 
@@ -2328,13 +2439,14 @@ setMethod("saveExperiment", "BulkExperiment", function(obj,
 
   if (is.empty.data.frame(obj@activeassays_table)) {
     obj <- updateContingeMetaActivessaytable(obj)
-    active_assays <-
-      colnames(obj@activeassays_table)[grepl("assay", colnames(obj_@activeassays_table))]
   }
+
+  active_assays <-
+    colnames(obj@activeassays_table)[grepl("assay", colnames(obj@activeassays_table))]
 
   if (save_assays) {
     for (active_assay in active_assays) {
-      assay <- slot(obj_, active_assay)
+      assay <- slot(obj, active_assay)
       output_dir_ <- file.path(output_dir, assay@assay_name)
       if (!dir.exists(output_dir_)) {
         dir.create(output_dir_, recursive = T)

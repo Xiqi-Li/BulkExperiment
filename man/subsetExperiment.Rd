@@ -33,6 +33,7 @@ subsetExperiment(
   with_fusion_assay = FALSE,
   query = "",
   selected_assays = NULL,
+  keep_patients,
   keep_samples,
   compact = F,
   log = "subset experiment according to defined filter and queries."
@@ -94,6 +95,8 @@ subsetExperiment(
 \item{query}{character. subsetting query.}
 
 \item{selected_assays}{character. assays to be kept.}
+
+\item{keep_patients}{character. patients to be kept.}
 
 \item{keep_samples}{character. samples to be kept.}
 
