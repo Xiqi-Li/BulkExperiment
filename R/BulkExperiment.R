@@ -31,6 +31,7 @@
 #' @slot tf_activity_assay DerivedAssay. transcription factor activity assay.
 #' @slot lr_activity_assay DerivedAssay. ligand/receptor activity assay.
 #' @slot gs_assay DerivedAssay.  geneset activity assay.
+#' @slot ecotyper_assay DerivedAssay. EcoTyper ecotype and cell-state abundance assay.
 #' @slot fusion_assay DerivedAssay. gene fusion assay.
 #' @slot contingen_table data.frame. contingence table.
 #' @slot meta_table data.frame.  meta tabel.
@@ -78,6 +79,8 @@ setClass(
     #ligand/receptor activity
     gs_assay = "DerivedAssay",
     #geneset score
+    ecotyper_assay = "DerivedAssay",
+    #EcoTyper ecotype/cell-state abundance assay
     fusion_assay = "DerivedAssay",
     contingen_table = "data.frame",
     meta_table = "data.frame",
@@ -2465,4 +2468,132 @@ setMethod("saveExperiment", "BulkExperiment", function(obj,
   if (save_log) {
     cat(obj@log, file = file.path(output_dir, "log.txt"))
   }
+})
+
+# ── EcoTyper assay update ─────────────────────────────────────────────────────
+
+#' Run EcoTyper recovery and update ecotyper_assay slot
+#'
+#' Scores the mRNA_assay against an EcoTyper reference entirely within R (no
+#' external Rscript call) and stores ecotype and cell-state abundances in the
+#' ecotyper_assay slot as a wide DerivedAssay.
+#'
+#' \strong{Mixed-cohort datasets:} EcoTyper references are tumour-type-specific.
+#' Use \code{tumor_category_col} to name a column in \code{patient_info} (or
+#' \code{sample_info}) that classifies each patient as \code{"Carcinoma"},
+#' \code{"Lymphoma"}, \code{"Sarcoma"} (planned), or \code{"Other"}.  When
+#' provided, the function automatically subsets mRNA_assay to samples matching
+#' \code{cancer_type} before scoring.
+#'
+#' @param obj BulkExperiment instance
+#' @param ecotyper_dir character; path to cloned EcoTyper repository (reference
+#'   data are read from its EcoTyper/<cancer_type>/<cancer_type>_Fractions/ tree)
+#' @param cancer_type character; reference to use: \code{"Carcinoma"} (default,
+#'   CE1–CE10), \code{"Lymphoma"} (LE1–LE9), or \code{"SoftTissueSarcoma"}
+#'   (E1–E3).
+#' @param tumor_category_col character or NULL; name of a column in
+#'   \code{patient_info} (preferred) or \code{sample_info} holding tumour
+#'   category labels (\code{"Carcinoma"}, \code{"Lymphoma"},
+#'   \code{"SoftTissueSarcoma"}, or \code{"Other"}).  When non-NULL, only
+#'   samples labelled \code{cancer_type} are scored.
+#' @param measurement character; expression unit in mRNA_assay: "TPM", "FPKM",
+#'   or "log2"
+#' @param log2_back_transform logical; back-transform log2 to linear before
+#'   scoring
+#' @param biol_level character; features to store: "ecotype", "cell_state", or
+#'   "both"
+#' @param n_iter integer; NMF H-update iterations (default 2000)
+#' @param seed integer or NULL; RNG seed for H initialisation; NULL (default)
+#'   gives non-deterministic results matching original EcoTyper behaviour
+#' @param log character; description appended to experiment log
+#' @return BulkExperiment instance with ecotyper_assay slot populated
+#' @export
+setGeneric("updateEcotyperAssay",
+  function(obj, ecotyper_dir,
+           cancer_type         = "Carcinoma",
+           tumor_category_col  = NULL,
+           measurement         = c("TPM", "FPKM", "log2"),
+           log2_back_transform = FALSE,
+           biol_level          = c("ecotype", "cell_state", "both"),
+           n_iter              = 2000L,
+           seed                = NULL,
+           log = "run EcoTyper recovery and update ecotyper_assay.")
+  standardGeneric("updateEcotyperAssay"))
+
+setMethod("updateEcotyperAssay", "BulkExperiment", function(
+    obj, ecotyper_dir,
+    cancer_type         = "Carcinoma",
+    tumor_category_col  = NULL,
+    measurement         = c("TPM", "FPKM", "log2"),
+    log2_back_transform = FALSE,
+    biol_level          = c("ecotype", "cell_state", "both"),
+    n_iter              = 2000L,
+    seed                = NULL,
+    log = "run EcoTyper recovery and update ecotyper_assay.") {
+
+  measurement <- match.arg(measurement)
+  biol_level  <- match.arg(biol_level)
+
+  # ── Subset to matching tumour category if requested ─────────────────────────
+  scoring_assay <- obj@mRNA_assay
+  if (!is.null(tumor_category_col)) {
+    if (tumor_category_col %in% names(obj@patient_info)) {
+      if (!"Patient_ID" %in% names(obj@patient_info))
+        stop("patient_info must have a Patient_ID column to use tumor_category_col")
+      if (!"Patient_ID" %in% names(obj@sample_info))
+        stop("sample_info must have a Patient_ID column to use tumor_category_col via patient_info")
+      keep_pts  <- obj@patient_info$Patient_ID[
+        obj@patient_info[[tumor_category_col]] == cancer_type]
+      keep_sids <- obj@sample_info$Sample_ID[
+        obj@sample_info$Patient_ID %in% keep_pts]
+    } else if (tumor_category_col %in% names(obj@sample_info)) {
+      keep_sids <- obj@sample_info$Sample_ID[
+        obj@sample_info[[tumor_category_col]] == cancer_type]
+    } else {
+      stop("Column '", tumor_category_col,
+           "' not found in patient_info or sample_info.\n",
+           "Add a column with values: Carcinoma / Lymphoma / SoftTissueSarcoma / Other")
+    }
+    keep_sids <- intersect(keep_sids, colnames(obj@mRNA_assay@assay_data))
+    if (length(keep_sids) == 0)
+      stop("No mRNA_assay samples have ", tumor_category_col, " == '",
+           cancer_type, "'. Check the column values.")
+    message("EcoTyper (", cancer_type, "): scoring ", length(keep_sids),
+            " of ", ncol(obj@mRNA_assay@assay_data), " samples")
+    scoring_assay@assay_data <- obj@mRNA_assay@assay_data[, keep_sids, drop = FALSE]
+  }
+
+  # ── Score inline ─────────────────────────────────────────────────────────────
+  ecotyper_data <- utiltools::run_ecotyper_recovery_inline(
+    scoring_assay,
+    ecotyper_dir        = ecotyper_dir,
+    cancer_type         = cancer_type,
+    measurement         = measurement,
+    log2_back_transform = log2_back_transform,
+    n_iter              = n_iter,
+    seed                = seed)
+
+  prepared <- utiltools::prepare_ecotyper_features(
+    ecotyper_data   = ecotyper_data,
+    sample_metadata = obj@sample_info,
+    sample_id_col   = "Sample_ID",
+    biol_level      = biol_level)
+
+  if (is.null(prepared$baseline) || nrow(prepared$baseline) == 0)
+    stop("EcoTyper returned no abundance data matching sample_info$Sample_ID")
+
+  eco_mat <- prepared$baseline
+  rownames(eco_mat) <- eco_mat[["Sample_ID"]]
+  eco_mat <- eco_mat[, prepared$feature_ids, drop = FALSE]
+  eco_mat <- t(eco_mat)   # features as rows, samples as columns (wide format)
+
+  eco_assay             <- new("DerivedAssay")
+  eco_assay@assay_type  <- "Derived"
+  eco_assay@data_format <- "w"
+  eco_assay@assay_data  <- as.data.frame(eco_mat)
+  eco_assay@source_assay <- obj@mRNA_assay
+
+  obj@ecotyper_assay <- AlignAssay(eco_assay, obj@sample_info)
+  obj@log <- paste(obj@log, "\n\n", Sys.time(), ";\n\t", log, sep = "")
+  return(obj)
 })

@@ -67,6 +67,8 @@ Create a BulkExperiment instance.
 
 \item{\code{gs_assay}}{DerivedAssay.  geneset activity assay.}
 
+\item{\code{ecotyper_assay}}{DerivedAssay. EcoTyper ecotype and cell-state abundance assay.}
+
 \item{\code{fusion_assay}}{DerivedAssay. gene fusion assay.}
 
 \item{\code{contingen_table}}{data.frame. contingence table.}

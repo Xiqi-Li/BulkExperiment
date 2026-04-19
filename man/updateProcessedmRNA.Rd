@@ -12,11 +12,12 @@ updateProcessedmRNA(
   filter_low_expression = T,
   low_expression_cutoff = 1,
   sample_pct_low_expression = 0.5,
-  batch_factors,
-  forced_batch_factor,
+  batch_factors = NULL,
+  forced_batch_factor = NULL,
   batch_pvalue_cutoff = 0.05,
   remove_batch = T,
   remove_batch_method = c("limma", "combat"),
+  multiple_batch_factor_method = c("iterative", "combined"),
   log =
     "process mRNA, correct library size,log, filter and remove batch effects if exists."
 )

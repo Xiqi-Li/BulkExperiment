@@ -6,6 +6,8 @@
 \usage{
 updateICFAssay(
   obj,
+  methods = c("abis", "bindea", "cibersort", "consensustme", "danaher", "davoli", "dcq",
+    "deconseq", "epic", "ImmuCellAI", "mcpcounter", "quantiseq", "timer", "xcell"),
   background_noise = 1e-05,
   tcga_cancertype,
   celltype_mapping,
@@ -19,6 +21,8 @@ updateICFAssay(
 }
 \arguments{
 \item{obj}{BulkExperiment. BulkExperiment instance}
+
+\item{methods}{character.  immune deconvolution methods.}
 
 \item{background_noise}{numeric. immune cell fraction less than value will be regarded as noise.}
 
