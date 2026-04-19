@@ -2500,8 +2500,9 @@ setMethod("saveExperiment", "BulkExperiment", function(obj,
 #'   or "log2"
 #' @param log2_back_transform logical; back-transform log2 to linear before
 #'   scoring
-#' @param biol_level character; features to store: "ecotype", "cell_state", or
-#'   "both"
+#' @param biol_level character; features to store: "ecotype" (ECO_* rows),
+#'   "cell_state" (CS_* rows), "ce_cellstate" (ECOCS_* CE-level cell-state mean
+#'   sums), or "both" (all three)
 #' @param n_iter integer; NMF H-update iterations (default 2000)
 #' @param seed integer or NULL; RNG seed for H initialisation; NULL (default)
 #'   gives non-deterministic results matching original EcoTyper behaviour
@@ -2514,7 +2515,7 @@ setGeneric("updateEcotyperAssay",
            tumor_category_col  = NULL,
            measurement         = c("TPM", "FPKM", "log2"),
            log2_back_transform = FALSE,
-           biol_level          = c("ecotype", "cell_state", "both"),
+           biol_level          = c("ecotype", "cell_state", "ce_cellstate", "both"),
            n_iter              = 2000L,
            seed                = NULL,
            log = "run EcoTyper recovery and update ecotyper_assay.")
