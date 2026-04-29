@@ -21,7 +21,9 @@
 #' @slot indel_assay DerivedAssay. indel assay
 #' @slot snp_indel_assay DerivedAssay.  mutation(snp/indel) assay.
 #' @slot clone_assay DerivedAssay. canopy clone assay.
-#' @slot cnv_assay DerivedAssay. copy number(segment) assay
+#' @slot cnv_assay DerivedAssay. copy number(segment) assay (non-allelic; GISTIC2/exomeCN)
+#' @slot allelic_cnv_assay DerivedAssay. allele-specific CN segments from Sequenza (long format; columns: Sample_ID, chromosome, start, end, segmean, CNt, A, B)
+#' @slot arm_cn_assay DerivedAssay. arm-level CN matrix (wide format; rows = arms e.g. "1p","2q"; columns = Sample_IDs; values = weighted-mean CNt)
 #' @slot mRNA_assay DerivedAssay. mRNA (gene expression) assay
 #' @slot miRNA_assay DerivedAssay. miRNA assay.
 #' @slot lncRNA_assay DerivedAssay. lncRNA assay.
@@ -64,6 +66,10 @@ setClass(
     snp_indel_assay = "DerivedAssay",
     clone_assay = "DerivedAssay",
     cnv_assay = "DerivedAssay",
+    allelic_cnv_assay = "DerivedAssay",
+    #allele-specific CN segments from Sequenza (long format)
+    arm_cn_assay = "DerivedAssay",
+    #arm-level CN matrix (wide format)
     mRNA_assay = "DerivedAssay",
     miRNA_assay = "DerivedAssay",
     lncRNA_assay = "DerivedAssay",
@@ -473,7 +479,7 @@ setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
 
           layout<-cbind(layout,sample_info[batch_factors_])
 
-          umap_plots<-lapply(batch_factors_,function(bf_){data_<-data.frame(layout[,c("L1","L2")],bf=layout[[bf_]]);ggplot2::ggplot(data=data_,mapping = ggplot2::aes(x=L1,y=L2,col=bf))+ggplot2::geom_point()+ggplot2::labs(title=paste("umap",bf_,"plot",sep="_"),color=bf_)})
+          umap_plots<-lapply(batch_factors_,function(bf_){data_<-data.frame(layout[,c("L1","L2")],bf=layout[[bf_]]);ggplot2::ggplot(data=data_,mapping = ggplot2::aes(x=L1,y=L2,col=bf))+ggplot2::geom_point()+ggplot2::labs(title=paste("UMAP",utiltools::col_label(bf_),"Plot"),color=utiltools::col_label(bf_))})
           tiff(
             filename = file.path(
               obj@project,
@@ -584,7 +590,7 @@ setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
 
             layout<-cbind(layout,sample_info[batch_factors_])
 
-            umap_plots<-lapply(batch_factors_,function(bf_){data_<-data.frame(layout[,c("L1","L2")],bf=layout[[bf_]]);ggplot2::ggplot(data=data_,mapping = ggplot2::aes(x=L1,y=L2,col=bf))+ggplot2::geom_point()+ggplot2::labs(title=paste("umap",bf_,"plot",sep="_"),color=bf_)})
+            umap_plots<-lapply(batch_factors_,function(bf_){data_<-data.frame(layout[,c("L1","L2")],bf=layout[[bf_]]);ggplot2::ggplot(data=data_,mapping = ggplot2::aes(x=L1,y=L2,col=bf))+ggplot2::geom_point()+ggplot2::labs(title=paste("UMAP",utiltools::col_label(bf_),"Plot"),color=utiltools::col_label(bf_))})
             tiff(
               filename = file.path(
                 obj@project,
@@ -2496,10 +2502,11 @@ setMethod("saveExperiment", "BulkExperiment", function(obj,
 #'   category labels (\code{"Carcinoma"}, \code{"Lymphoma"},
 #'   \code{"SoftTissueSarcoma"}, or \code{"Other"}).  When non-NULL, only
 #'   samples labelled \code{cancer_type} are scored.
-#' @param measurement character; expression unit in mRNA_assay: "TPM", "FPKM",
-#'   or "log2"
-#' @param log2_back_transform logical; back-transform log2 to linear before
-#'   scoring
+#' @param measurement character; \code{"TPM"}/\code{"FPKM"} for raw linear-scale
+#'   data (auto-detect: \code{log2(x+1)} if max > 50 AND all values >= 0; a
+#'   warning is issued if any values are negative); \code{"log2"} for
+#'   already-log2 or batch-corrected data (auto-detect skipped, z-score
+#'   directly).  Use \code{"log2"} for output of \code{updateProcessedmRNA()}.
 #' @param biol_level character; features to store: "ecotype" (ECO_* rows),
 #'   "cell_state" (CS_* rows), "ce_cellstate" (ECOCS_* CE-level cell-state mean
 #'   sums), or "both" (all three)
@@ -2511,25 +2518,23 @@ setMethod("saveExperiment", "BulkExperiment", function(obj,
 #' @export
 setGeneric("updateEcotyperAssay",
   function(obj, ecotyper_dir,
-           cancer_type         = "Carcinoma",
-           tumor_category_col  = NULL,
-           measurement         = c("TPM", "FPKM", "log2"),
-           log2_back_transform = FALSE,
-           biol_level          = c("ecotype", "cell_state", "ce_cellstate", "both"),
-           n_iter              = 2000L,
-           seed                = NULL,
+           cancer_type        = "Carcinoma",
+           tumor_category_col = NULL,
+           measurement        = c("TPM", "FPKM", "log2"),
+           biol_level         = c("ecotype", "cell_state", "ce_cellstate", "both"),
+           n_iter             = 2000L,
+           seed               = NULL,
            log = "run EcoTyper recovery and update ecotyper_assay.")
   standardGeneric("updateEcotyperAssay"))
 
 setMethod("updateEcotyperAssay", "BulkExperiment", function(
     obj, ecotyper_dir,
-    cancer_type         = "Carcinoma",
-    tumor_category_col  = NULL,
-    measurement         = c("TPM", "FPKM", "log2"),
-    log2_back_transform = FALSE,
-    biol_level          = c("ecotype", "cell_state", "both"),
-    n_iter              = 2000L,
-    seed                = NULL,
+    cancer_type        = "Carcinoma",
+    tumor_category_col = NULL,
+    measurement        = c("TPM", "FPKM", "log2"),
+    biol_level         = c("ecotype", "cell_state", "ce_cellstate", "both"),
+    n_iter             = 2000L,
+    seed               = NULL,
     log = "run EcoTyper recovery and update ecotyper_assay.") {
 
   measurement <- match.arg(measurement)
@@ -2567,12 +2572,11 @@ setMethod("updateEcotyperAssay", "BulkExperiment", function(
   # ── Score inline ─────────────────────────────────────────────────────────────
   ecotyper_data <- utiltools::run_ecotyper_recovery_inline(
     scoring_assay,
-    ecotyper_dir        = ecotyper_dir,
-    cancer_type         = cancer_type,
-    measurement         = measurement,
-    log2_back_transform = log2_back_transform,
-    n_iter              = n_iter,
-    seed                = seed)
+    ecotyper_dir = ecotyper_dir,
+    cancer_type  = cancer_type,
+    measurement  = measurement,
+    n_iter       = n_iter,
+    seed         = seed)
 
   prepared <- utiltools::prepare_ecotyper_features(
     ecotyper_data   = ecotyper_data,
@@ -2595,6 +2599,304 @@ setMethod("updateEcotyperAssay", "BulkExperiment", function(
   eco_assay@source_assay <- obj@mRNA_assay
 
   obj@ecotyper_assay <- AlignAssay(eco_assay, obj@sample_info)
+  obj@log <- paste(obj@log, "\n\n", Sys.time(), ";\n\t", log, sep = "")
+  return(obj)
+})
+
+
+#' updateAllelicCNAssay
+#'
+#' Store allele-specific copy-number segments from Sequenza into the
+#' \code{allelic_cnv_assay} slot.  The input is the \code{$segments} element
+#' returned by \code{readSequenzaDir()}.
+#'
+#' @param obj BulkExperiment. A BulkExperiment instance.
+#' @param allelic_cn_data data.frame. Allele-specific segments as returned by
+#'   \code{readSequenzaDir()$segments}.  Required columns:
+#'   \code{Sample_ID, chromosome, start, end, segmean, CNt, A, B}.
+#' @param log character. Comment appended to the experiment log.
+#'
+#' @details
+#' Data are stored in long format (\code{data_format = "l"}) with
+#' \code{sample_id_column = "Sample_ID"}.  The \code{segmean} column
+#' (\code{= log2(depth.ratio)}) preserves compatibility with
+#' \code{updateProcessedCNV()} / \code{isar_transform()} / \code{gggenome()}.
+#' \code{A} and \code{B} are the major and minor allele copy numbers used by
+#' \code{updateSampleCNMetrics()} and \code{updateArmCNAssay()}.
+#'
+#' @return BulkExperiment instance with populated \code{allelic_cnv_assay} slot.
+#' @export
+#'
+
+setGeneric("updateAllelicCNAssay",
+           function(obj, allelic_cn_data,
+                    log = "store Sequenza allele-specific CN segments in allelic_cnv_assay")
+             standardGeneric("updateAllelicCNAssay"))
+setMethod("updateAllelicCNAssay", "BulkExperiment",
+          function(obj, allelic_cn_data,
+                   log = "store Sequenza allele-specific CN segments in allelic_cnv_assay") {
+  required_cols <- c("Sample_ID", "chromosome", "start", "end", "segmean", "CNt", "A", "B")
+  stopifnot("allelic_cn_data is missing required columns (Sample_ID, chromosome, start, end, segmean, CNt, A, B)" =
+              all(required_cols %in% colnames(allelic_cn_data)))
+  assay_               <- new("DerivedAssay")
+  assay_@assay_type    <- "Derived"
+  assay_@data_format   <- "l"
+  assay_@sample_id_column <- "Sample_ID"
+  assay_@assay_data    <- allelic_cn_data
+  obj@allelic_cnv_assay <- assay_
+  obj@log <- paste(obj@log, "\n\n", Sys.time(), ";\n\t", log, sep = "")
+  return(obj)
+})
+
+
+#' updateSampleCNMetrics
+#'
+#' Compute per-sample copy-number summary metrics and merge them into
+#' \code{sample_info}.  Metrics are derived from two sources:
+#' FGA and CIN from the non-allelic \code{cnv_assay} (GISTIC2/exomeCN);
+#' LOH fraction, WGD, and scarHRD scores from the allele-specific
+#' \code{allelic_cnv_assay} (Sequenza).
+#'
+#' @param obj BulkExperiment. A BulkExperiment instance.  \code{cnv_assay}
+#'   and \code{purity_assay} must be populated before calling this method.
+#'   \code{allelic_cnv_assay} is optional; allele-specific metrics are
+#'   \code{NA} if it is absent.
+#' @param purity_threshold numeric. Samples with \code{cellularity} below this
+#'   threshold receive \code{low_purity = TRUE} and \code{NA} for all CN
+#'   metrics.  Recommended tiers: 0.20 for TMB/SNV analyses, 0.30 for
+#'   allele-specific CN/HRD/WGD, 0.40 for CCF/clonality.  Default 0.30.
+#' @param genome character. Reference genome: \code{"hg19"} or \code{"hg38"}.
+#'   Passed to \code{compute_cn_metrics()} for scarHRD reference selection.
+#' @param fga_threshold numeric. Log2 deviation threshold for FGA.
+#'   Segments with \code{|segmean| > fga_threshold} count as altered.
+#'   Default 0.2 (Mermel et al. 2011 \emph{Genome Biol}).
+#' @param log character. Comment appended to the experiment log.
+#'
+#' @details
+#' New columns added to \code{sample_info}:
+#' \describe{
+#'   \item{\code{FGA}}{Fraction of autosomal genome with |segmean| > fga_threshold.
+#'     From \code{cnv_assay}. Ref: Mermel et al. 2011.}
+#'   \item{\code{CIN}}{Autosomal segment count (proxy for CN breakpoint burden).
+#'     From \code{cnv_assay}. Ref: Taylor et al. 2018 \emph{Cancer Cell}.}
+#'   \item{\code{LOH_fraction}}{Fraction of autosomal genome with minor allele B = 0.
+#'     From \code{allelic_cnv_assay}. Ref: Favero et al. 2015 \emph{Ann Oncol}.}
+#'   \item{\code{WGD}}{Logical. \code{TRUE} if segment-length-weighted median of major
+#'     allele A >= 1.5 or ploidy > 2.7. From \code{allelic_cnv_assay}.
+#'     Ref: Bielski et al. 2018 \emph{Nat Genet}.}
+#'   \item{\code{scarHRD_score}}{Composite HRD score (LST + TNAI + NLOH).
+#'     From \code{allelic_cnv_assay}. Ref: Sztupinszki et al. 2018 \emph{NPJ Breast Cancer}.}
+#'   \item{\code{scarHRD_LST}}{Large-scale state transitions.}
+#'   \item{\code{scarHRD_TNAI}}{Telomeric allelic imbalance.}
+#'   \item{\code{scarHRD_NLOH}}{Number of LOH regions >= 15 Mb.}
+#'   \item{\code{low_purity}}{Logical. \code{TRUE} if cellularity < purity_threshold.
+#'     CN metrics set to NA for these samples.}
+#'   \item{\code{purity_ambiguous}}{Logical. Copied from \code{purity_assay@assay_data}
+#'     if that column exists (populated by \code{readSequenzaDir()}).}
+#' }
+#'
+#' @return BulkExperiment instance with updated \code{sample_info}.
+#' @export
+#'
+
+setGeneric("updateSampleCNMetrics",
+           function(obj,
+                    purity_threshold = 0.3,
+                    genome           = c("hg19", "hg38"),
+                    fga_threshold    = 0.2,
+                    log = "update sample_info with CN metrics: FGA, CIN, LOH, WGD, scarHRD")
+             standardGeneric("updateSampleCNMetrics"))
+setMethod("updateSampleCNMetrics", "BulkExperiment",
+          function(obj,
+                   purity_threshold = 0.3,
+                   genome           = c("hg19", "hg38"),
+                   fga_threshold    = 0.2,
+                   log = "update sample_info with CN metrics: FGA, CIN, LOH, WGD, scarHRD") {
+  genome <- match.arg(genome)
+  stopifnot("cnv_assay is empty — run readCN() and load data first" =
+              !is.empty.data.frame(obj@cnv_assay@assay_data))
+  stopifnot("purity_assay is empty — run readPurity() / readSequenzaDir() first" =
+              !is.empty.data.frame(obj@purity_assay@assay_data))
+
+  purities      <- obj@purity_assay@assay_data
+  nonallelic    <- obj@cnv_assay@assay_data
+  has_allelic   <- !is.empty.data.frame(obj@allelic_cnv_assay@assay_data)
+  allelic_all   <- if (has_allelic) obj@allelic_cnv_assay@assay_data else NULL
+  has_purity_ambiguous <- "purity_ambiguous" %in% colnames(purities)
+
+  # Initialise new columns in sample_info
+  new_cols <- c("FGA", "CIN", "LOH_fraction", "WGD",
+                "scarHRD_score", "scarHRD_LST", "scarHRD_TNAI", "scarHRD_NLOH",
+                "low_purity", "purity_ambiguous")
+  for (col in new_cols) {
+    if (!col %in% colnames(obj@sample_info)) {
+      obj@sample_info[[col]] <- NA
+    }
+  }
+
+  samples <- obj@sample_info[["Sample_ID"]]
+  for (samp in samples) {
+    idx <- match(samp, obj@sample_info[["Sample_ID"]])
+    purity_idx <- match(samp, purities[["Sample_ID"]])
+    if (is.na(purity_idx)) next
+
+    cellularity <- purities[purity_idx, "cellularity"]
+    ploidy_val  <- purities[purity_idx, "ploidy"]
+
+    # Propagate purity_ambiguous flag if available
+    if (has_purity_ambiguous) {
+      obj@sample_info[idx, "purity_ambiguous"] <- purities[purity_idx, "purity_ambiguous"]
+    }
+
+    # Below purity threshold: flag and skip metric computation
+    if (!is.na(cellularity) && cellularity < purity_threshold) {
+      obj@sample_info[idx, "low_purity"] <- TRUE
+      next
+    }
+    obj@sample_info[idx, "low_purity"] <- FALSE
+
+    # Non-allelic segments for this sample
+    samp_id_col <- obj@cnv_assay@sample_id_column
+    if (samp_id_col == "") samp_id_col <- "Sample_ID"
+    non_segs <- nonallelic[nonallelic[[samp_id_col]] == samp, ]
+
+    # Allelic segments for this sample (NULL if not loaded)
+    allelic_segs <- NULL
+    if (has_allelic) {
+      allelic_segs <- allelic_all[allelic_all[["Sample_ID"]] == samp, ]
+      if (nrow(allelic_segs) == 0) allelic_segs <- NULL
+    }
+
+    m <- utiltools::compute_cn_metrics(
+      nonallelic_segments = non_segs,
+      allelic_segments    = allelic_segs,
+      purity              = cellularity,
+      ploidy              = ploidy_val,
+      genome              = genome,
+      fga_threshold       = fga_threshold
+    )
+
+    obj@sample_info[idx, "FGA"]          <- m$FGA
+    obj@sample_info[idx, "CIN"]          <- m$CIN
+    obj@sample_info[idx, "LOH_fraction"] <- m$LOH_fraction
+    obj@sample_info[idx, "WGD"]          <- m$WGD
+    obj@sample_info[idx, "scarHRD_score"]<- m$scarHRD_score
+    obj@sample_info[idx, "scarHRD_LST"]  <- m$scarHRD_LST
+    obj@sample_info[idx, "scarHRD_TNAI"] <- m$scarHRD_TNAI
+    obj@sample_info[idx, "scarHRD_NLOH"] <- m$scarHRD_NLOH
+  }
+
+  obj@log <- paste(obj@log, "\n\n", Sys.time(), ";\n\t", log, sep = "")
+  return(obj)
+})
+
+
+#' updateArmCNAssay
+#'
+#' Compute a per-sample arm-level copy-number matrix and store it in the
+#' \code{arm_cn_assay} slot.  Produces the same format as GISTIC2's
+#' \code{broad_values_by_arm.txt} (arms x samples, weighted-mean CNt values)
+#' enabling direct use with \code{runAssayDifAnalysis()},
+#' \code{runAssayunSupervisedAnalysis()}, \code{runAssaySurvivalSignatureAnalysis()},
+#' and \code{ggarms()}.
+#'
+#' @param obj BulkExperiment. A BulkExperiment instance.  Either
+#'   \code{allelic_cnv_assay} or \code{cnv_assay} must be populated.
+#' @param use_allelic logical. If \code{TRUE} (default) and
+#'   \code{allelic_cnv_assay} is populated, use it (provides \code{CNt} per
+#'   segment); otherwise fall back to \code{cnv_assay} (uses \code{CNt} if
+#'   present, else derives approximate CNt from \code{segmean} using ploidy).
+#' @param genome character. Reference genome: \code{"hg19"} or \code{"hg38"}.
+#'   Selects arm boundaries from \code{GenVisR::cytoGeno}.
+#' @param log character. Comment appended to the experiment log.
+#'
+#' @details
+#' Arm boundaries are derived from \code{GenVisR::cytoGeno} — the same source
+#' used by \code{ggarms()}.  For each arm, a segment-length-weighted mean
+#' \code{CNt} is computed over overlapping segments (clipped to arm boundaries).
+#' The resulting matrix (arms as rows, Sample_IDs as columns) is stored in
+#' \code{arm_cn_assay@assay_data} in wide format (\code{data_format = "w"}).
+#'
+#' \strong{Downstream analyses:}
+#' \itemize{
+#'   \item \code{runAssayDifAnalysis(assay_name = "arm_cn_assay")} — differential arm CN
+#'   \item \code{runAssayunSupervisedAnalysis(assay_name = "arm_cn_assay")} — clustering
+#'   \item \code{runAssaySurvivalSignatureAnalysis(assay_name = "arm_cn_assay")} — LASSO-Cox
+#'   \item \code{ggarms()} — visualization (supply arm_cn_assay data as the \code{arms} argument)
+#' }
+#'
+#' @return BulkExperiment instance with populated \code{arm_cn_assay} slot.
+#' @export
+#'
+
+setGeneric("updateArmCNAssay",
+           function(obj,
+                    use_allelic = TRUE,
+                    genome      = c("hg19", "hg38"),
+                    log = "compute arm-level CN matrix and store in arm_cn_assay")
+             standardGeneric("updateArmCNAssay"))
+setMethod("updateArmCNAssay", "BulkExperiment",
+          function(obj,
+                   use_allelic = TRUE,
+                   genome      = c("hg19", "hg38"),
+                   log = "compute arm-level CN matrix and store in arm_cn_assay") {
+  genome <- match.arg(genome)
+
+  has_allelic    <- !is.empty.data.frame(obj@allelic_cnv_assay@assay_data)
+  has_nonallelic <- !is.empty.data.frame(obj@cnv_assay@assay_data)
+  stopifnot("Both cnv_assay and allelic_cnv_assay are empty — populate at least one first" =
+              has_allelic || has_nonallelic)
+  stopifnot("purity_assay is empty — ploidy is needed for arm classification" =
+              !is.empty.data.frame(obj@purity_assay@assay_data))
+
+  use_allelic_data <- use_allelic && has_allelic
+  seg_all  <- if (use_allelic_data) obj@allelic_cnv_assay@assay_data else obj@cnv_assay@assay_data
+  purities <- obj@purity_assay@assay_data
+
+  # Identify sample_id column
+  if (use_allelic_data) {
+    samp_col <- "Sample_ID"
+  } else {
+    samp_col <- obj@cnv_assay@sample_id_column
+    if (samp_col == "") samp_col <- "Sample_ID"
+  }
+
+  # If using non-allelic segments that have no CNt column, approximate from segmean
+  if (!"CNt" %in% colnames(seg_all) && "segmean" %in% colnames(seg_all)) {
+    message("CNt column absent in cnv_assay — approximating CNt = round(2^segmean * ploidy) per sample")
+    seg_all_list <- lapply(unique(seg_all[[samp_col]]), function(samp) {
+      s     <- seg_all[seg_all[[samp_col]] == samp, ]
+      pl    <- purities$ploidy[match(samp, purities[["Sample_ID"]])]
+      if (is.na(pl)) pl <- 2
+      s$CNt <- pmax(0, round(2^s$segmean * pl))
+      s
+    })
+    seg_all <- do.call(rbind, seg_all_list)
+  }
+
+  samples  <- unique(seg_all[[samp_col]])
+  arm_list <- lapply(samples, function(samp) {
+    samp_segs  <- seg_all[seg_all[[samp_col]] == samp, ]
+    ploidy_val <- purities$ploidy[match(samp, purities[["Sample_ID"]])]
+    if (is.na(ploidy_val)) ploidy_val <- 2
+    arm_df     <- utiltools::compute_arm_cn(samp_segs, ploidy = ploidy_val, genome = genome)
+    setNames(arm_df$mean_CNt, arm_df$arm)
+  })
+  names(arm_list) <- samples
+
+  # Combine into wide matrix: arms x samples
+  all_arms   <- sort(unique(unlist(lapply(arm_list, names))))
+  arm_matrix <- do.call(cbind, lapply(arm_list, function(v) v[all_arms]))
+  rownames(arm_matrix) <- all_arms
+  colnames(arm_matrix) <- samples
+
+  arm_assay_              <- new("DerivedAssay")
+  arm_assay_@assay_type   <- "Derived"
+  arm_assay_@data_format  <- "w"
+  arm_assay_@assay_data   <- as.data.frame(arm_matrix)
+  arm_assay_@source_assay <- if (use_allelic_data) obj@allelic_cnv_assay else obj@cnv_assay
+
+  obj@arm_cn_assay <- AlignAssay(arm_assay_, obj@sample_info)
   obj@log <- paste(obj@log, "\n\n", Sys.time(), ";\n\t", log, sep = "")
   return(obj)
 })
