@@ -10,8 +10,7 @@ updateEcotyperAssay(
   cancer_type = "Carcinoma",
   tumor_category_col = NULL,
   measurement = c("TPM", "FPKM", "log2"),
-  log2_back_transform = FALSE,
-  biol_level = c("ecotype", "cell_state", "both"),
+  biol_level = c("ecotype", "cell_state", "ce_cellstate", "both"),
   n_iter = 2000L,
   seed = NULL,
   log = "run EcoTyper recovery and update ecotyper_assay."
@@ -33,14 +32,15 @@ category labels (\code{"Carcinoma"}, \code{"Lymphoma"},
 \code{"SoftTissueSarcoma"}, or \code{"Other"}).  When non-NULL, only
 samples labelled \code{cancer_type} are scored.}
 
-\item{measurement}{character; expression unit in mRNA_assay: "TPM", "FPKM",
-or "log2"}
+\item{measurement}{character; \code{"TPM"}/\code{"FPKM"} for raw linear-scale
+data (auto-detect: \code{log2(x+1)} if max > 50 AND all values >= 0; a
+warning is issued if any values are negative); \code{"log2"} for
+already-log2 or batch-corrected data (auto-detect skipped, z-score
+directly).  Use \code{"log2"} for output of \code{updateProcessedmRNA()}.}
 
-\item{log2_back_transform}{logical; back-transform log2 to linear before
-scoring}
-
-\item{biol_level}{character; features to store: "ecotype", "cell_state", or
-"both"}
+\item{biol_level}{character; features to store: "ecotype" (ECO_* rows),
+"cell_state" (CS_* rows), "ce_cellstate" (ECOCS_* CE-level cell-state mean
+sums), or "both" (all three)}
 
 \item{n_iter}{integer; NMF H-update iterations (default 2000)}
 

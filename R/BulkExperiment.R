@@ -190,106 +190,63 @@ setMethod("updateSampleLowExpressionPCT", "BulkExperiment", function(obj,
         low_expression_cutoff = low_expression_cutoff,
         low_expression_pct_outlier_factor = low_expression_pct_outlier_factor
       )
+    # mRNAsi first: biostudyresources loads dbplyr; must run before immunedeconv
+    # loads Seurat, which causes an ident-class conflict that breaks dbplyr's .onLoad.
+    mRNAsi_res <- tryCatch(
+      predict_stemness(gene_expressions = protein_expressions, log = T, center = T,
+                       stemness_weights = biostudyresources::stemness_weights),
+      error = function(e) {
+        warning("mRNAsi could not be computed (", conditionMessage(e),
+                "). mRNAsi column will be NA.")
+        NULL
+      })
+
     #estimate RNA purity
-    estimate_res <-as.data.frame(t(
-        immunedeconv::deconvolute_estimate(protein_expressions)
-      ))
+    estimate_res <- tryCatch(
+      as.data.frame(t(immunedeconv::deconvolute_estimate(protein_expressions))),
+      error = function(e) {
+        warning("ESTIMATE scores could not be computed (", conditionMessage(e),
+                "). ESTIMATE columns will be NA.")
+        NULL
+      })
 
-    mRNAsi_res<-predict_stemness(gene_expressions = protein_expressions,log=T,center=T,stemness_weights = biostudyresources::stemness_weights)
-
-    if (!is.empty.data.frame(obj@mRNA_assay@assay_info)) {
-      obj@mRNA_assay@assay_info[["PCT_low_expression"]] <- NA
-      obj@mRNA_assay@assay_info[["Estimate_purity"]] <- NA
-      obj@mRNA_assay@assay_info[["Estimate_StromalScore"]] <- NA
-      obj@mRNA_assay@assay_info[["Estimate_ImmuneScore"]] <- NA
-      obj@mRNA_assay@assay_info[["Estimate_ESTIMATEScore"]] <- NA
-      obj@mRNA_assay@assay_info[["EISG"]] <- NA
-      obj@mRNA_assay@assay_info[["mRNAsi"]]<-NA
-      obj@mRNA_assay@assay_info[match(names(samples_pct_low_expression),
-                                      obj@mRNA_assay@assay_info$Sample_ID), "PCT_low_expression"] <-
-        samples_pct_low_expression
-      obj@mRNA_assay@assay_info[match(rownames(estimate_res),
-                                      obj@mRNA_assay@assay_info$Sample_ID), "Estimate_purity"] <-
-        estimate_res[["TumorPurity"]]
-      obj@mRNA_assay@assay_info[match(rownames(estimate_res),
-                                      obj@mRNA_assay@assay_info$Sample_ID), "Estimate_StromalScore"] <-
-        estimate_res[["StromalScore"]]
-      obj@mRNA_assay@assay_info[match(rownames(estimate_res),
-                                      obj@mRNA_assay@assay_info$Sample_ID), "Estimate_ImmuneScore"] <-
-        estimate_res[["ImmuneScore"]]
-      obj@mRNA_assay@assay_info[match(rownames(estimate_res),
-                                      obj@mRNA_assay@assay_info$Sample_ID), "Estimate_ESTIMATEScore"] <-
-        estimate_res[["ESTIMATEScore"]]
-      obj@mRNA_assay@assay_info[match(names(mRNAsi_res),obj@mRNA_assay@assay_info$Sample_ID), "mRNAsi"] <-mRNAsi_res
-      if (is.character(Estimate_ImmuneScore_cutoff)) {
-        obj@mRNA_assay@assay_info[match(rownames(estimate_res),
-                                        obj@mRNA_assay@assay_info$Sample_ID), "EISG"] <-
-          as.character(cut(
-            estimate_res[["ImmuneScore"]],
-            c(
-              -Inf,
-              ifelse(
-                Estimate_ImmuneScore_cutoff == "median",
-                median(estimate_res[["ImmuneScore"]], na.rm = T),
-                mean(estimate_res[["ImmuneScore"]], na.rm = T)
-              ),
-              Inf
-            ),
-            labels = c("Low", "High")
-          ))
-      } else {
-        obj@mRNA_assay@assay_info[match(rownames(estimate_res),
-                                        obj@mRNA_assay@assay_info$Sample_ID), "EISG"] <-
-          as.character(cut(
-            estimate_res[["ImmuneScore"]],
-            c(-Inf, Estimate_ImmuneScore_cutoff, Inf),
-            labels = c("Low", "High")
-          ))
+    .assign_estimate <- function(tbl, estimate_res, mRNAsi_res,
+                                  id_col, Estimate_ImmuneScore_cutoff) {
+      tbl[["PCT_low_expression"]] <- NA
+      tbl[["Estimate_purity"]] <- NA
+      tbl[["Estimate_StromalScore"]] <- NA
+      tbl[["Estimate_ImmuneScore"]] <- NA
+      tbl[["Estimate_ESTIMATEScore"]] <- NA
+      tbl[["EISG"]] <- NA
+      tbl[["mRNAsi"]] <- NA
+      tbl[match(names(samples_pct_low_expression), tbl[[id_col]]),
+          "PCT_low_expression"] <- samples_pct_low_expression
+      if (!is.null(estimate_res)) {
+        idx <- match(rownames(estimate_res), tbl[[id_col]])
+        tbl[idx, "Estimate_purity"]       <- estimate_res[["TumorPurity"]]
+        tbl[idx, "Estimate_StromalScore"] <- estimate_res[["StromalScore"]]
+        tbl[idx, "Estimate_ImmuneScore"]  <- estimate_res[["ImmuneScore"]]
+        tbl[idx, "Estimate_ESTIMATEScore"]<- estimate_res[["ESTIMATEScore"]]
+        cutpt <- if (is.character(Estimate_ImmuneScore_cutoff))
+          do.call(Estimate_ImmuneScore_cutoff, list(estimate_res[["ImmuneScore"]], na.rm = TRUE))
+        else
+          Estimate_ImmuneScore_cutoff
+        tbl[idx, "EISG"] <- as.character(cut(
+          estimate_res[["ImmuneScore"]], c(-Inf, cutpt, Inf), labels = c("Low", "High")))
       }
+      if (!is.null(mRNAsi_res))
+        tbl[match(names(mRNAsi_res), tbl[[id_col]]), "mRNAsi"] <- mRNAsi_res
+      tbl
     }
 
-    obj@sample_info[["PCT_low_expression"]] <- NA
-    obj@sample_info[["Estimate_purity"]] <- NA
-    obj@sample_info[["Estimate_StromalScore"]] <- NA
-    obj@sample_info[["Estimate_ImmuneScore"]] <- NA
-    obj@sample_info[["Estimate_ESTIMATEScore"]] <- NA
-    obj@sample_info[["EISG"]] <- NA
-    obj@sample_info[["mRNAsi"]]<-NA
-    obj@sample_info[match(names(samples_pct_low_expression),
-                          obj@sample_info$Sample_ID), "PCT_low_expression"] <-
-      samples_pct_low_expression
-    obj@sample_info[match(rownames(estimate_res), obj@sample_info$Sample_ID), "Estimate_purity"] <-
-      estimate_res[["TumorPurity"]]
-    obj@sample_info[match(rownames(estimate_res), obj@sample_info$Sample_ID), "Estimate_StromalScore"] <-
-      estimate_res[["StromalScore"]]
-    obj@sample_info[match(rownames(estimate_res), obj@sample_info$Sample_ID), "Estimate_ImmuneScore"] <-
-      estimate_res[["ImmuneScore"]]
-    obj@sample_info[match(rownames(estimate_res), obj@sample_info$Sample_ID), "Estimate_ESTIMATEScore"] <-
-      estimate_res[["ESTIMATEScore"]]
-    obj@sample_info[match(names(mRNAsi_res), obj@sample_info$Sample_ID), "mRNAsi"] <-mRNAsi_res
-    if (is.character(Estimate_ImmuneScore_cutoff)) {
-      obj@sample_info[match(rownames(estimate_res), obj@sample_info$Sample_ID), "EISG"] <-
-        as.character(cut(
-          estimate_res[["ImmuneScore"]],
-          c(
-            -Inf,
-            ifelse(
-              Estimate_ImmuneScore_cutoff == "median",
-              median(estimate_res[["ImmuneScore"]], na.rm = T),
-              mean(estimate_res[["ImmuneScore"]], na.rm = T)
-            ),
-            Inf
-          ),
-          labels = c("Low", "High")
-        ))
-    } else {
-      obj@sample_info[match(rownames(estimate_res), obj@sample_info$Sample_ID), "EISG"] <-
-        as.character(cut(
-          estimate_res[["ImmuneScore"]],
-          c(-Inf, Estimate_ImmuneScore_cutoff, Inf),
-          labels = c("Low", "High")
-        ))
-    }
+    if (!is.empty.data.frame(obj@mRNA_assay@assay_info))
+      obj@mRNA_assay@assay_info <- .assign_estimate(
+        obj@mRNA_assay@assay_info, estimate_res, mRNAsi_res,
+        "Sample_ID", Estimate_ImmuneScore_cutoff)
+
+    obj@sample_info <- .assign_estimate(
+      obj@sample_info, estimate_res, mRNAsi_res,
+      "Sample_ID", Estimate_ImmuneScore_cutoff)
   }
 
   obj@log <- paste(obj@log, "\n\n", Sys.time(), ";\n\t", log, sep = "")
@@ -727,7 +684,7 @@ setMethod("updateProcessedmRNA", "BulkExperiment", function(obj,
 setGeneric("updateProcessedSNP", function(obj,
                                           traced_columns = c("Sample_ID", "gene", "type", "chrom", "start", "end"),
                                           low_purity_filter = T,
-                                          low_purity_samples,
+                                          low_purity_samples = character(0),
                                           exonutronly_filter = T,
                                           keep = c("exonic",
                                                    "exonic;splicing",
@@ -736,7 +693,7 @@ setGeneric("updateProcessedSNP", function(obj,
                                                    "UTR5",
                                                    "UTR5;UTR3"),
                                           off_target_filter = T,
-                                          intervals = intervals,
+                                          intervals = NULL,
                                           germline_filter = T,
                                           cutoff_n_vaf = 0.01,
                                           treat_known_cancer_gene_specially =
@@ -768,7 +725,7 @@ setMethod("updateProcessedSNP", "BulkExperiment", function(obj,
                                                            traced_columns = c("Sample_ID", "gene", "type", "chrom", "start", "end"),
                                                            low_purity_filter =
                                                              T,
-                                                           low_purity_samples,
+                                                           low_purity_samples = character(0),
                                                            exonutronly_filter =
                                                              T,
                                                            keep = c("exonic",
@@ -779,7 +736,7 @@ setMethod("updateProcessedSNP", "BulkExperiment", function(obj,
                                                                     "UTR5;UTR3"),
                                                            off_target_filter =
                                                              T,
-                                                           intervals = intervals,
+                                                           intervals = NULL,
                                                            germline_filter = T,
                                                            cutoff_n_vaf = 0.01,
                                                            treat_known_cancer_gene_specially =
@@ -822,7 +779,7 @@ setMethod("updateProcessedSNP", "BulkExperiment", function(obj,
     exonutronly_filter = exonutronly_filter,
     keep = keep,
     off_target_filter = off_target_filter,
-    intervals = intervals,
+    intervals = NULL,
     germline_filter = germline_filter,
     cutoff_n_vaf = cutoff_n_vaf,
     treat_known_cancer_gene_specially =
@@ -935,7 +892,7 @@ setMethod("updateProcessedSNP", "BulkExperiment", function(obj,
 setGeneric("updateProcessedINDEL", function(obj,
                                             traced_columns = c("Sample_ID", "gene", "type", "chrom", "start", "end"),
                                             low_purity_filter = T,
-                                            low_purity_samples,
+                                            low_purity_samples = character(0),
                                             exonutronly_filter = T,
                                             keep = c("exonic",
                                                      "exonic;splicing",
@@ -947,7 +904,7 @@ setGeneric("updateProcessedINDEL", function(obj,
                                             td_coverage_filter = T,
                                             cutoff_td_coverage = 1.5,
                                             off_target_filter = T,
-                                            intervals = intervals,
+                                            intervals = NULL,
                                             germline_filter = T,
                                             cutoff_n_vaf = 0.01,
                                             treat_known_cancer_gene_specially =
@@ -990,7 +947,7 @@ setMethod("updateProcessedINDEL", "BulkExperiment", function(obj,
                                                                c("Sample_ID", "gene", "type", "chrom", "start", "end"),
                                                              low_purity_filter =
                                                                T,
-                                                             low_purity_samples,
+                                                             low_purity_samples = character(0),
                                                              exonutronly_filter =
                                                                T,
                                                              keep = c("exonic",
@@ -1006,7 +963,7 @@ setMethod("updateProcessedINDEL", "BulkExperiment", function(obj,
                                                              cutoff_td_coverage = 1.5,
                                                              off_target_filter =
                                                                T,
-                                                             intervals = intervals,
+                                                             intervals = NULL,
                                                              germline_filter =
                                                                T,
                                                              cutoff_n_vaf = 0.01,
@@ -1069,7 +1026,7 @@ setMethod("updateProcessedINDEL", "BulkExperiment", function(obj,
     td_coverage_filter = td_coverage_filter,
     cutoff_td_coverage = cutoff_td_coverage,
     off_target_filter = off_target_filter,
-    intervals = intervals,
+    intervals = NULL,
     germline_filter = germline_filter,
     cutoff_n_vaf = cutoff_n_vaf,
     treat_known_cancer_gene_specially =
@@ -1130,7 +1087,7 @@ setMethod("updateProcessedINDEL", "BulkExperiment", function(obj,
 #'
 
 setGeneric("updateProcessedSNPINDEL", function(obj,
-                                               target = c("mutsig2cv", "maftools", "pynbs"),
+                                               target = c("maftools", "mutsig2cv", "pynbs"),
                                                msc_snp_conversion_dict,
                                                msc_indel_conversion_dict,
                                                maftools_mutation_conversion_dict,
@@ -1138,12 +1095,13 @@ setGeneric("updateProcessedSNPINDEL", function(obj,
                                                log = "process snps and indels, convert them into mutsig2cv, maftools and pynbs compatible format.")
   standardGeneric("updateProcessedSNPINDEL"))
 setMethod("updateProcessedSNPINDEL", "BulkExperiment", function(obj,
-                                                                target = c("mutsig2cv", "maftools", "pynbs"),
+                                                                target = c("maftools", "mutsig2cv", "pynbs"),
                                                                 msc_snp_conversion_dict,
                                                                 msc_indel_conversion_dict,
                                                                 maftools_mutation_conversion_dict,
                                                                 pynbs_nonSilent_variant_classication,
                                                                 log = "process snps and indels, convert them into mutsig2cv, maftools and pynbs compatible format.") {
+  target <- match.arg(target)
   obj@snp_indel_assay@source_assay = obj@snp_indel_assay
   obj@snp_indel_assay@assay_data <-
     convert_mutations(
@@ -1873,11 +1831,11 @@ setMethod("updateContingeMetaActivessaytable", "BulkExperiment", function(obj, l
                                                                             "update experiment contingence table,meta table and active assay table.") {
   if (!is.empty.data.frame(obj@patient_info)) {
     consistent_patients <-
-      intersect(obj@sample_info[["Patient_info"]], obj@patient_info[["Patient_info"]])
+      intersect(obj@sample_info[["Patient_ID"]], obj@patient_info[["Patient_ID"]])
     only_sample_info_patients <-
-      setdiff(obj@sample_info[["Patient_info"]], obj@patient_info[["Patient_info"]])
+      setdiff(obj@sample_info[["Patient_ID"]], obj@patient_info[["Patient_ID"]])
     only_patient_info_patients <-
-      setdiff(obj@patient_info[["Patient_info"]], obj@sample_info[["Patient_info"]])
+      setdiff(obj@patient_info[["Patient_ID"]], obj@sample_info[["Patient_ID"]])
     if (length(only_sample_info_patients) != 0) {
       cat("Not all patients from sample_info are found in patient_info. Please check them!\n")
       cat(
